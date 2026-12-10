@@ -1,7 +1,7 @@
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, List, ListState};
+use ratatui::widgets::{Block, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
@@ -67,6 +67,8 @@ struct App {
     col: usize,
     row: usize,
     path: PathBuf,
+    /// Open input line: (text so far, true when it edits the selected item).
+    input: Option<(String, bool)>,
 }
 
 impl App {
@@ -100,10 +102,52 @@ impl App {
         self.row = to as usize;
     }
 
+    /// Keys while the input line is open. Return true when the board changed.
+    fn handle_input_key(&mut self, key: KeyCode) -> bool {
+        let (text, editing) = self.input.as_mut().expect("input is open");
+        match key {
+            KeyCode::Esc => self.input = None,
+            KeyCode::Backspace => drop(text.pop()),
+            KeyCode::Char(c) => text.push(c),
+            KeyCode::Enter => {
+                let text = text.trim().to_string();
+                let editing = *editing;
+                self.input = None;
+                if text.is_empty() {
+                    return false;
+                }
+                if editing {
+                    self.board.items[self.col][self.row] = text;
+                } else {
+                    self.board.items[0].push(text);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
     /// Return false to quit.
     fn handle_key(&mut self, key: KeyCode) -> std::io::Result<bool> {
+        if self.input.is_some() {
+            if self.handle_input_key(key) {
+                self.save()?;
+            }
+            return Ok(true);
+        }
+        let has_item = self.row < self.board.items[self.col].len();
         let mut changed = true;
         match key {
+            KeyCode::Char('a') => {
+                self.input = Some((String::new(), false));
+                changed = false;
+            }
+            KeyCode::Char('e') if has_item => {
+                self.input = Some((self.board.items[self.col][self.row].clone(), true));
+                changed = false;
+            }
+            KeyCode::Char('d') if has_item => drop(self.board.items[self.col].remove(self.row)),
             KeyCode::Char('H') => self.move_item_to(self.col.saturating_sub(1)),
             KeyCode::Char('L') => self.move_item_to((self.col + 1).min(COLUMNS.len() - 1)),
             KeyCode::Char('K') => self.move_item_by(-1),
@@ -126,7 +170,14 @@ impl App {
     }
 
     fn draw(&self, frame: &mut Frame) {
-        let areas = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(frame.area());
+        let [board_area, input_area] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+        let areas = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(board_area);
+        if let Some((text, editing)) = &self.input {
+            let prompt = if *editing { "edit: " } else { "add: " };
+            frame.render_widget(Paragraph::new(format!("{prompt}{text}")), input_area);
+            frame.set_cursor_position((input_area.x + (prompt.len() + text.len()) as u16, input_area.y));
+        }
         for (col, name) in COLUMNS.iter().enumerate() {
             let active = col == self.col;
             let mut block = Block::bordered().title(*name);
@@ -148,7 +199,7 @@ impl App {
 fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
