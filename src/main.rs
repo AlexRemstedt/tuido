@@ -66,6 +66,7 @@ struct App {
     board: Board,
     col: usize,
     row: usize,
+    path: PathBuf,
 }
 
 impl App {
@@ -73,10 +74,44 @@ impl App {
         self.row = self.row.min(self.board.items[self.col].len().saturating_sub(1));
     }
 
+    fn save(&self) -> std::io::Result<()> {
+        std::fs::write(&self.path, self.board.to_markdown())
+    }
+
+    /// Move the selected item to another column.
+    fn move_item_to(&mut self, col: usize) {
+        if col == self.col || self.row >= self.board.items[self.col].len() {
+            return;
+        }
+        let item = self.board.items[self.col].remove(self.row);
+        self.board.items[col].push(item);
+        self.col = col;
+        self.row = self.board.items[col].len() - 1;
+    }
+
+    /// Swap the selected item with its neighbour in the same column.
+    fn move_item_by(&mut self, delta: isize) {
+        let len = self.board.items[self.col].len();
+        let to = self.row as isize + delta;
+        if to < 0 || to as usize >= len || self.row >= len {
+            return;
+        }
+        self.board.items[self.col].swap(self.row, to as usize);
+        self.row = to as usize;
+    }
+
     /// Return false to quit.
-    fn handle_key(&mut self, key: KeyCode) -> bool {
+    fn handle_key(&mut self, key: KeyCode) -> std::io::Result<bool> {
+        let mut changed = true;
         match key {
-            KeyCode::Char('q') => return false,
+            KeyCode::Char('H') => self.move_item_to(self.col.saturating_sub(1)),
+            KeyCode::Char('L') => self.move_item_to((self.col + 1).min(COLUMNS.len() - 1)),
+            KeyCode::Char('K') => self.move_item_by(-1),
+            KeyCode::Char('J') => self.move_item_by(1),
+            _ => changed = false,
+        }
+        match key {
+            KeyCode::Char('q') => return Ok(false),
             KeyCode::Char('h') => self.col = self.col.saturating_sub(1),
             KeyCode::Char('l') => self.col = (self.col + 1).min(COLUMNS.len() - 1),
             KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
@@ -84,7 +119,10 @@ impl App {
             _ => {}
         }
         self.clamp_row();
-        true
+        if changed {
+            self.save()?;
+        }
+        Ok(true)
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -110,12 +148,12 @@ impl App {
 fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0 };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
         if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press && !app.handle_key(key.code) {
+            if key.kind == KeyEventKind::Press && !app.handle_key(key.code)? {
                 break;
             }
         }
