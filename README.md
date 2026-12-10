@@ -1,0 +1,48 @@
+# tuido
+
+A kanban board in the terminal for a `todo.md` file.
+
+## Find the file
+
+tuido starts in the current directory. It walks up to your home directory. It opens the first `todo.md` it finds. When there is none, it uses `~/todo.md`.
+
+## Keys
+
+| Key | Action |
+|-----|--------|
+| `h` `l` | Select the previous or next column |
+| `j` `k` | Select the next or previous item |
+| `H` `L` | Move the item to the previous or next column |
+| `J` `K` | Move the item down or up |
+| `a` | Add an item to Inbox |
+| `e` | Edit the item |
+| `d` | Delete the item |
+| `q` | Quit |
+
+In the input line, press Enter to accept. Press Esc to cancel.
+
+## File format
+
+Each column is a `##` heading. Each item is one `- [ ]` line. Items under Done are `- [x]`.
+
+```markdown
+## Inbox
+
+- [ ] Call the supplier
+
+## Doing
+
+## Waiting
+
+## Done
+
+- [x] Send the report
+```
+
+tuido writes the file after every change. It reads the file again when another program changes it.
+
+## Install
+
+```sh
+cargo install --path .
+```
