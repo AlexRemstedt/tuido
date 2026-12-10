@@ -17,6 +17,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 | `a` | Add an item to Inbox |
 | `e` | Edit the item |
 | `d` | Delete the item |
+| `?` | Show the keys |
 | `q` | Quit |
 
 In the input line, press Enter to accept. Press Esc to cancel.

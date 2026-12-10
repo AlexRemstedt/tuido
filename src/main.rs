@@ -1,7 +1,7 @@
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, List, ListState, Paragraph};
+use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ fn wrap(text: &str, width: usize) -> String {
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().unwrap();
-        if !line.is_empty() && line.len() + 1 + word.len() > width {
+        if !line.is_empty() && line.len() + 3 + word.len() > width {
             lines.push(word.to_string());
         } else {
             if !line.is_empty() {
@@ -41,8 +41,20 @@ fn wrap(text: &str, width: usize) -> String {
             line.push_str(word);
         }
     }
-    lines.join("\n")
+    // Bullet on the first line, two spaces on the rest, so wrapped text lines up.
+    format!("\u{2022} {}", lines.join("\n  "))
 }
+
+const HELP: &str = "\
+h l    select column
+j k    select item
+H L    move item to column
+J K    move item up or down
+a      add item to Inbox
+e      edit item
+d      delete item
+?      toggle this help
+q      quit";
 
 const COLUMNS: [&str; 4] = ["Inbox", "Doing", "Waiting", "Done"];
 
@@ -93,6 +105,7 @@ struct App {
     input: Option<(String, bool)>,
     /// Mtime of the file at the last read or write.
     seen: Option<SystemTime>,
+    help: bool,
 }
 
 impl App {
@@ -168,6 +181,10 @@ impl App {
     /// Return false to quit.
     fn handle_key(&mut self, key: KeyCode) -> std::io::Result<bool> {
         self.reload_if_changed();
+        if self.help {
+            self.help = false;
+            return Ok(true);
+        }
         if self.input.is_some() {
             if self.handle_input_key(key) {
                 self.save()?;
@@ -177,6 +194,10 @@ impl App {
         let has_item = self.row < self.board.items[self.col].len();
         let mut changed = true;
         match key {
+            KeyCode::Char('?') => {
+                self.help = true;
+                changed = false;
+            }
             KeyCode::Char('a') => {
                 self.input = Some((String::new(), false));
                 changed = false;
@@ -232,6 +253,12 @@ impl App {
             }
             frame.render_stateful_widget(list, areas[col], &mut state);
         }
+        if self.help {
+            let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
+            let [area] = Layout::vertical([Constraint::Length(11)]).flex(Flex::Center).areas(area);
+            frame.render_widget(Clear, area);
+            frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
+        }
     }
 }
 
@@ -239,7 +266,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -259,8 +286,8 @@ mod tests {
 
     #[test]
     fn wrap_breaks_on_words() {
-        assert_eq!(wrap("aa bb cc", 5), "aa bb\ncc");
-        assert_eq!(wrap("toolongword x", 4), "toolongword\nx");
+        assert_eq!(wrap("aa bb cc", 7), "\u{2022} aa bb\n  cc");
+        assert_eq!(wrap("toolongword x", 4), "\u{2022} toolongword\n  x");
     }
 
     #[test]
