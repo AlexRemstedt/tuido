@@ -1,3 +1,8 @@
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Modifier, Style};
+use ratatui::widgets::{Block, List, ListState};
+use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
 
@@ -57,10 +62,66 @@ impl Board {
     }
 }
 
-fn main() {
+struct App {
+    board: Board,
+    col: usize,
+    row: usize,
+}
+
+impl App {
+    fn clamp_row(&mut self) {
+        self.row = self.row.min(self.board.items[self.col].len().saturating_sub(1));
+    }
+
+    /// Return false to quit.
+    fn handle_key(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::Char('q') => return false,
+            KeyCode::Char('h') => self.col = self.col.saturating_sub(1),
+            KeyCode::Char('l') => self.col = (self.col + 1).min(COLUMNS.len() - 1),
+            KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
+            KeyCode::Char('j') => self.row += 1,
+            _ => {}
+        }
+        self.clamp_row();
+        true
+    }
+
+    fn draw(&self, frame: &mut Frame) {
+        let areas = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(frame.area());
+        for (col, name) in COLUMNS.iter().enumerate() {
+            let active = col == self.col;
+            let mut block = Block::bordered().title(*name);
+            if active {
+                block = block.border_style(Style::new().add_modifier(Modifier::BOLD));
+            }
+            let list = List::new(self.board.items[col].iter().map(String::as_str))
+                .block(block)
+                .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            let mut state = ListState::default();
+            if active {
+                state.select(Some(self.row));
+            }
+            frame.render_stateful_widget(list, areas[col], &mut state);
+        }
+    }
+}
+
+fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    print!("{}", Board::parse(&text).to_markdown());
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0 };
+    let mut terminal = ratatui::init();
+    loop {
+        terminal.draw(|frame| app.draw(frame))?;
+        if let Event::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Press && !app.handle_key(key.code) {
+                break;
+            }
+        }
+    }
+    ratatui::restore();
+    Ok(())
 }
 
 #[cfg(test)]
