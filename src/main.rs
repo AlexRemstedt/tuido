@@ -5,6 +5,11 @@ use ratatui::widgets::{Block, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
+use std::time::SystemTime;
+
+fn mtime(path: &PathBuf) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
 
 /// Walk up from the current directory to $HOME and return the first todo.md.
 /// Fall back to $HOME/todo.md when none exists. Same search as the fdtodo script.
@@ -69,6 +74,8 @@ struct App {
     path: PathBuf,
     /// Open input line: (text so far, true when it edits the selected item).
     input: Option<(String, bool)>,
+    /// Mtime of the file at the last read or write.
+    seen: Option<SystemTime>,
 }
 
 impl App {
@@ -76,8 +83,21 @@ impl App {
         self.row = self.row.min(self.board.items[self.col].len().saturating_sub(1));
     }
 
-    fn save(&self) -> std::io::Result<()> {
-        std::fs::write(&self.path, self.board.to_markdown())
+    fn save(&mut self) -> std::io::Result<()> {
+        std::fs::write(&self.path, self.board.to_markdown())?;
+        self.seen = mtime(&self.path);
+        Ok(())
+    }
+
+    /// Read the file again when another program changed it since the last read or write.
+    fn reload_if_changed(&mut self) {
+        let now = mtime(&self.path);
+        if now == self.seen {
+            return;
+        }
+        self.board = Board::parse(&std::fs::read_to_string(&self.path).unwrap_or_default());
+        self.seen = now;
+        self.clamp_row();
     }
 
     /// Move the selected item to another column.
@@ -130,6 +150,7 @@ impl App {
 
     /// Return false to quit.
     fn handle_key(&mut self, key: KeyCode) -> std::io::Result<bool> {
+        self.reload_if_changed();
         if self.input.is_some() {
             if self.handle_input_key(key) {
                 self.save()?;
@@ -199,7 +220,8 @@ impl App {
 fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None };
+    let seen = mtime(&path);
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
