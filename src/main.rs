@@ -1,6 +1,6 @@
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
@@ -25,6 +25,23 @@ fn find_todo() -> PathBuf {
             return home.join("todo.md");
         }
     }
+}
+
+/// Greedy word wrap. A word longer than `width` stays on its own line and is cut by the widget.
+fn wrap(text: &str, width: usize) -> String {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        if !line.is_empty() && line.len() + 1 + word.len() > width {
+            lines.push(word.to_string());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines.join("\n")
 }
 
 const COLUMNS: [&str; 4] = ["Inbox", "Doing", "Waiting", "Done"];
@@ -203,9 +220,10 @@ impl App {
             let active = col == self.col;
             let mut block = Block::bordered().title(*name);
             if active {
-                block = block.border_style(Style::new().add_modifier(Modifier::BOLD));
+                block = block.border_style(Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD));
             }
-            let list = List::new(self.board.items[col].iter().map(String::as_str))
+            let width = areas[col].width.saturating_sub(2) as usize;
+            let list = List::new(self.board.items[col].iter().map(|item| wrap(item, width)))
                 .block(block)
                 .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
             let mut state = ListState::default();
@@ -238,6 +256,12 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_breaks_on_words() {
+        assert_eq!(wrap("aa bb cc", 5), "aa bb\ncc");
+        assert_eq!(wrap("toolongword x", 4), "toolongword\nx");
+    }
 
     #[test]
     fn round_trip() {
