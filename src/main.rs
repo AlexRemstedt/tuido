@@ -52,7 +52,7 @@ H L    move item to column
 J K    move item up or down
 a      add item to Inbox
 e      edit item
-d      delete item
+dd     delete item
 ?      toggle this help
 q      quit";
 
@@ -135,6 +135,8 @@ struct App {
     /// Mtime of the file at the last read or write.
     seen: Option<SystemTime>,
     help: bool,
+    /// True after one `d`, so the next `d` deletes.
+    pending_delete: bool,
 }
 
 impl App {
@@ -270,6 +272,7 @@ impl App {
             return Ok(true);
         }
         let has_item = self.row < self.board.items[self.col].len();
+        let pending_delete = std::mem::take(&mut self.pending_delete);
         let mut changed = true;
         match key {
             KeyCode::Char('?') => {
@@ -285,7 +288,17 @@ impl App {
                 self.input = Some(Input { cursor: text.len(), text, editing: true });
                 changed = false;
             }
-            KeyCode::Char('d') if has_item => drop(self.board.items[self.col].remove(self.row)),
+            KeyCode::Char('d') if pending_delete => {
+                if has_item {
+                    drop(self.board.items[self.col].remove(self.row));
+                } else {
+                    changed = false;
+                }
+            }
+            KeyCode::Char('d') => {
+                self.pending_delete = true;
+                changed = false;
+            }
             KeyCode::Char('H') => self.move_item_to(self.col.saturating_sub(1)),
             KeyCode::Char('L') => self.move_item_to((self.col + 1).min(COLUMNS.len() - 1)),
             KeyCode::Char('K') => self.move_item_by(-1),
@@ -346,7 +359,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -396,6 +409,7 @@ mod tests {
             input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
             seen: None,
             help: false,
+            pending_delete: false,
         };
         let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
         for c in "buy milk now".chars() {
@@ -411,6 +425,28 @@ mod tests {
         assert_eq!(text(&app), "");
         assert!(!app.handle_input_key(key(KeyCode::Char('z'), ctrl)));
         assert_eq!(text(&app), "");
+    }
+
+    #[test]
+    fn dd_deletes_only_on_second_d() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let mut app = App {
+            board: Board::parse("## Inbox\n\n- [ ] one\n- [ ] two\n"),
+            col: 0,
+            row: 0,
+            path: env::temp_dir().join("tuido_dd_test.md"),
+            input: None,
+            seen: None,
+            help: false,
+            pending_delete: false,
+        };
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["one", "two"]);
+        app.handle_key(key('j')).unwrap(); // any other key cancels the first d
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["one", "two"]);
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["one"]);
     }
 
     #[test]
