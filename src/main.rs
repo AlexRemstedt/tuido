@@ -5,7 +5,10 @@ use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How long the first `d` waits for the second. A global until config exists.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn mtime(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -135,8 +138,8 @@ struct App {
     /// Mtime of the file at the last read or write.
     seen: Option<SystemTime>,
     help: bool,
-    /// True after one `d`, so the next `d` deletes.
-    pending_delete: bool,
+    /// When the first `d` was pressed, if no other key came since.
+    pending_delete: Option<Instant>,
 }
 
 impl App {
@@ -272,7 +275,8 @@ impl App {
             return Ok(true);
         }
         let has_item = self.row < self.board.items[self.col].len();
-        let pending_delete = std::mem::take(&mut self.pending_delete);
+        let pending_delete = std::mem::take(&mut self.pending_delete)
+            .is_some_and(|since| since.elapsed() < DELETE_TIMEOUT);
         let mut changed = true;
         match key {
             KeyCode::Char('?') => {
@@ -296,7 +300,7 @@ impl App {
                 }
             }
             KeyCode::Char('d') => {
-                self.pending_delete = true;
+                self.pending_delete = Some(Instant::now());
                 changed = false;
             }
             KeyCode::Char('H') => self.move_item_to(self.col.saturating_sub(1)),
@@ -359,7 +363,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: false };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -409,7 +413,7 @@ mod tests {
             input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
             seen: None,
             help: false,
-            pending_delete: false,
+            pending_delete: None,
         };
         let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
         for c in "buy milk now".chars() {
@@ -430,15 +434,18 @@ mod tests {
     #[test]
     fn dd_deletes_only_on_second_d() {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        // A file from an earlier run would be reloaded and replace the test board.
+        let path = env::temp_dir().join("tuido_dd_test.md");
+        let _ = std::fs::remove_file(&path);
         let mut app = App {
             board: Board::parse("## Inbox\n\n- [ ] one\n- [ ] two\n"),
             col: 0,
             row: 0,
-            path: env::temp_dir().join("tuido_dd_test.md"),
+            path,
             input: None,
             seen: None,
             help: false,
-            pending_delete: false,
+            pending_delete: None,
         };
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["one", "two"]);
@@ -447,6 +454,30 @@ mod tests {
         assert_eq!(app.board.items[0], vec!["one", "two"]);
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["one"]);
+    }
+
+    #[test]
+    fn dd_times_out() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_dd_timeout_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = App {
+            board: Board::parse("## Inbox\n\n- [ ] one\n- [ ] two\n"),
+            col: 0,
+            row: 0,
+            path,
+            input: None,
+            seen: None,
+            help: false,
+            pending_delete: None,
+        };
+        app.handle_key(key('d')).unwrap();
+        // Simulate the first d being older than the timeout.
+        app.pending_delete = Instant::now().checked_sub(DELETE_TIMEOUT * 2);
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["one", "two"]);
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["two"]);
     }
 
     #[test]

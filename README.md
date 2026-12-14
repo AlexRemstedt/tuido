@@ -16,7 +16,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 | `J` `K` | Move the item down or up |
 | `a` | Add an item to Inbox |
 | `e` | Edit the item |
-| `dd` | Delete the item |
+| `dd` | Delete the item. Press the second `d` within one second. |
 | `?` | Show the keys |
 | `q` | Quit |
 
