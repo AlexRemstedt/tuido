@@ -1,4 +1,4 @@
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
@@ -96,13 +96,42 @@ impl Board {
     }
 }
 
+/// Open input line. `cursor` is a char index into `text`.
+struct Input {
+    text: Vec<char>,
+    cursor: usize,
+    /// True when it edits the selected item, false when it adds to Inbox.
+    editing: bool,
+}
+
+/// Start of the word before `c`, as the shell's Ctrl-W and Alt-b use it.
+fn word_left(text: &[char], mut c: usize) -> usize {
+    while c > 0 && text[c - 1].is_whitespace() {
+        c -= 1;
+    }
+    while c > 0 && !text[c - 1].is_whitespace() {
+        c -= 1;
+    }
+    c
+}
+
+/// End of the word after `c`, as Alt-f uses it.
+fn word_right(text: &[char], mut c: usize) -> usize {
+    while c < text.len() && text[c].is_whitespace() {
+        c += 1;
+    }
+    while c < text.len() && !text[c].is_whitespace() {
+        c += 1;
+    }
+    c
+}
+
 struct App {
     board: Board,
     col: usize,
     row: usize,
     path: PathBuf,
-    /// Open input line: (text so far, true when it edits the selected item).
-    input: Option<(String, bool)>,
+    input: Option<Input>,
     /// Mtime of the file at the last read or write.
     seen: Option<SystemTime>,
     help: bool,
@@ -152,16 +181,19 @@ impl App {
         self.row = to as usize;
     }
 
-    /// Keys while the input line is open. Return true when the board changed.
-    fn handle_input_key(&mut self, key: KeyCode) -> bool {
-        let (text, editing) = self.input.as_mut().expect("input is open");
-        match key {
+    /// Keys while the input line is open, with the shell's line-editing keys.
+    /// Return true when the board changed.
+    fn handle_input_key(&mut self, event: KeyEvent) -> bool {
+        let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = event.modifiers.contains(KeyModifiers::ALT);
+        let input = self.input.as_mut().expect("input is open");
+        let (t, c) = (&mut input.text, &mut input.cursor);
+        match event.code {
             KeyCode::Esc => self.input = None,
-            KeyCode::Backspace => drop(text.pop()),
-            KeyCode::Char(c) => text.push(c),
             KeyCode::Enter => {
+                let text: String = t.iter().collect();
                 let text = text.trim().to_string();
-                let editing = *editing;
+                let editing = input.editing;
                 self.input = None;
                 if text.is_empty() {
                     return false;
@@ -173,20 +205,66 @@ impl App {
                 }
                 return true;
             }
+            KeyCode::Left if ctrl || alt => *c = word_left(t, *c),
+            KeyCode::Right if ctrl || alt => *c = word_right(t, *c),
+            KeyCode::Left => *c = c.saturating_sub(1),
+            KeyCode::Right => *c = (*c + 1).min(t.len()),
+            KeyCode::Home => *c = 0,
+            KeyCode::End => *c = t.len(),
+            KeyCode::Backspace if ctrl || alt => {
+                let start = word_left(t, *c);
+                t.drain(start..*c);
+                *c = start;
+            }
+            KeyCode::Backspace if *c > 0 => {
+                *c -= 1;
+                t.remove(*c);
+            }
+            KeyCode::Delete if *c < t.len() => drop(t.remove(*c)),
+            KeyCode::Char(ch) if ctrl => match ch {
+                'c' => self.input = None,
+                'a' => *c = 0,
+                'e' => *c = t.len(),
+                'b' => *c = c.saturating_sub(1),
+                'f' => *c = (*c + 1).min(t.len()),
+                'h' if *c > 0 => {
+                    *c -= 1;
+                    t.remove(*c);
+                }
+                'd' if *c < t.len() => drop(t.remove(*c)),
+                'u' => {
+                    t.drain(..*c);
+                    *c = 0;
+                }
+                'k' => t.truncate(*c),
+                'w' => {
+                    let start = word_left(t, *c);
+                    t.drain(start..*c);
+                    *c = start;
+                }
+                _ => {}
+            },
+            KeyCode::Char('b') if alt => *c = word_left(t, *c),
+            KeyCode::Char('f') if alt => *c = word_right(t, *c),
+            KeyCode::Char(ch) if !alt => {
+                t.insert(*c, ch);
+                *c += 1;
+            }
             _ => {}
         }
         false
     }
 
     /// Return false to quit.
-    fn handle_key(&mut self, key: KeyCode) -> std::io::Result<bool> {
+    fn handle_key(&mut self, event: KeyEvent) -> std::io::Result<bool> {
+        let key = event.code;
         self.reload_if_changed();
         if self.help {
             self.help = false;
             return Ok(true);
         }
         if self.input.is_some() {
-            if self.handle_input_key(key) {
+            if self.handle_input_key(event) {
                 self.save()?;
             }
             return Ok(true);
@@ -199,11 +277,12 @@ impl App {
                 changed = false;
             }
             KeyCode::Char('a') => {
-                self.input = Some((String::new(), false));
+                self.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
                 changed = false;
             }
             KeyCode::Char('e') if has_item => {
-                self.input = Some((self.board.items[self.col][self.row].clone(), true));
+                let text: Vec<char> = self.board.items[self.col][self.row].chars().collect();
+                self.input = Some(Input { cursor: text.len(), text, editing: true });
                 changed = false;
             }
             KeyCode::Char('d') if has_item => drop(self.board.items[self.col].remove(self.row)),
@@ -232,10 +311,11 @@ impl App {
         let [board_area, input_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
         let areas = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(board_area);
-        if let Some((text, editing)) = &self.input {
-            let prompt = if *editing { "edit: " } else { "add: " };
+        if let Some(input) = &self.input {
+            let prompt = if input.editing { "edit: " } else { "add: " };
+            let text: String = input.text.iter().collect();
             frame.render_widget(Paragraph::new(format!("{prompt}{text}")), input_area);
-            frame.set_cursor_position((input_area.x + (prompt.len() + text.len()) as u16, input_area.y));
+            frame.set_cursor_position((input_area.x + (prompt.len() + input.cursor) as u16, input_area.y));
         }
         for (col, name) in COLUMNS.iter().enumerate() {
             let active = col == self.col;
@@ -271,7 +351,7 @@ fn main() -> std::io::Result<()> {
     loop {
         terminal.draw(|frame| app.draw(frame))?;
         if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press && !app.handle_key(key.code)? {
+            if key.kind == KeyEventKind::Press && !app.handle_key(key)? {
                 break;
             }
         }
@@ -301,5 +381,44 @@ mod tests {
         let board = Board::parse("- [ ] a\nfree text\n## Other\n- [x] b\n");
         assert_eq!(board.items[0], vec!["a", "b"]);
         assert!(board.items[1..].iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn input_line_shell_keys() {
+        let key = |code, mods| KeyEvent::new(code, mods);
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let mut app = App {
+            board: Board::default(),
+            col: 0,
+            row: 0,
+            path: PathBuf::new(),
+            input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
+            seen: None,
+            help: false,
+        };
+        let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
+        for c in "buy milk now".chars() {
+            app.handle_input_key(key(KeyCode::Char(c), none));
+        }
+        app.handle_input_key(key(KeyCode::Char('w'), ctrl));
+        assert_eq!(text(&app), "buy milk ");
+        app.handle_input_key(key(KeyCode::Char('a'), ctrl));
+        app.handle_input_key(key(KeyCode::Char('x'), none));
+        assert_eq!(text(&app), "xbuy milk ");
+        app.handle_input_key(key(KeyCode::Char('e'), ctrl));
+        app.handle_input_key(key(KeyCode::Char('u'), ctrl));
+        assert_eq!(text(&app), "");
+        assert!(!app.handle_input_key(key(KeyCode::Char('z'), ctrl)));
+        assert_eq!(text(&app), "");
+    }
+
+    #[test]
+    fn word_motion() {
+        let t: Vec<char> = "ab  cd".chars().collect();
+        assert_eq!(word_left(&t, 6), 4);
+        assert_eq!(word_left(&t, 4), 0);
+        assert_eq!(word_right(&t, 0), 2);
+        assert_eq!(word_right(&t, 2), 6);
     }
 }
