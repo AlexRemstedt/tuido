@@ -292,13 +292,7 @@ impl App {
                 self.input = Some(Input { cursor: text.len(), text, editing: true });
                 changed = false;
             }
-            KeyCode::Char('d') if pending_delete => {
-                if has_item {
-                    drop(self.board.items[self.col].remove(self.row));
-                } else {
-                    changed = false;
-                }
-            }
+            KeyCode::Char('d') if pending_delete && has_item => drop(self.board.items[self.col].remove(self.row)),
             KeyCode::Char('d') => {
                 self.pending_delete = Some(Instant::now());
                 changed = false;
@@ -381,6 +375,10 @@ fn main() -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    fn test_app(text: &str, path: PathBuf) -> App {
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None }
+    }
+
     #[test]
     fn wrap_breaks_on_words() {
         assert_eq!(wrap("aa bb cc", 7), "\u{2022} aa bb\n  cc");
@@ -405,17 +403,9 @@ mod tests {
         let key = |code, mods| KeyEvent::new(code, mods);
         let none = KeyModifiers::NONE;
         let ctrl = KeyModifiers::CONTROL;
-        let mut app = App {
-            board: Board::default(),
-            col: 0,
-            row: 0,
-            path: PathBuf::new(),
-            input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
-            seen: None,
-            help: false,
-            pending_delete: None,
-        };
-        let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
+        let mut app = test_app("", PathBuf::new());
+        app.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
+        let text =|app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
         for c in "buy milk now".chars() {
             app.handle_input_key(key(KeyCode::Char(c), none));
         }
@@ -437,16 +427,7 @@ mod tests {
         // A file from an earlier run would be reloaded and replace the test board.
         let path = env::temp_dir().join("tuido_dd_test.md");
         let _ = std::fs::remove_file(&path);
-        let mut app = App {
-            board: Board::parse("## Inbox\n\n- [ ] one\n- [ ] two\n"),
-            col: 0,
-            row: 0,
-            path,
-            input: None,
-            seen: None,
-            help: false,
-            pending_delete: None,
-        };
+        let mut app = test_app("## Inbox\n\n- [ ] one\n- [ ] two\n", path);
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["one", "two"]);
         app.handle_key(key('j')).unwrap(); // any other key cancels the first d
@@ -461,19 +442,10 @@ mod tests {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         let path = env::temp_dir().join("tuido_dd_timeout_test.md");
         let _ = std::fs::remove_file(&path);
-        let mut app = App {
-            board: Board::parse("## Inbox\n\n- [ ] one\n- [ ] two\n"),
-            col: 0,
-            row: 0,
-            path,
-            input: None,
-            seen: None,
-            help: false,
-            pending_delete: None,
-        };
+        let mut app = test_app("## Inbox\n\n- [ ] one\n- [ ] two\n", path);
         app.handle_key(key('d')).unwrap();
         // Simulate the first d being older than the timeout.
-        app.pending_delete = Instant::now().checked_sub(DELETE_TIMEOUT * 2);
+        app.pending_delete = Some(Instant::now().checked_sub(DELETE_TIMEOUT * 2).unwrap());
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["one", "two"]);
         app.handle_key(key('d')).unwrap();
