@@ -51,6 +51,7 @@ fn wrap(text: &str, width: usize) -> String {
 const HELP: &str = "\
 h l    select column
 j k    select item
+gg G   first or last item
 H L    move item to column
 J K    move item up or down
 a      add item to Inbox
@@ -140,6 +141,8 @@ struct App {
     help: bool,
     /// When the first `d` was pressed, if no other key came since.
     pending_delete: Option<Instant>,
+    /// A `g` was pressed; a second `g` jumps to the first item.
+    pending_g: bool,
 }
 
 impl App {
@@ -277,6 +280,7 @@ impl App {
         let has_item = self.row < self.board.items[self.col].len();
         let pending_delete = std::mem::take(&mut self.pending_delete)
             .is_some_and(|since| since.elapsed() < DELETE_TIMEOUT);
+        let after_g = std::mem::take(&mut self.pending_g);
         let mut changed = true;
         match key {
             KeyCode::Char('?') => {
@@ -309,6 +313,12 @@ impl App {
             KeyCode::Char('l') => self.col = (self.col + 1).min(COLUMNS.len() - 1),
             KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
             KeyCode::Char('j') => self.row += 1,
+            KeyCode::Char('G') => self.row = self.board.items[self.col].len().saturating_sub(1),
+            KeyCode::Char('g') if after_g => self.row = 0,
+            KeyCode::Char('g') => {
+                self.pending_g = true;
+                return Ok(true);
+            }
             _ => {}
         }
         self.clamp_row();
@@ -346,7 +356,7 @@ impl App {
         }
         if self.help {
             let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(11)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::vertical([Constraint::Length(12)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
@@ -357,7 +367,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -403,9 +413,23 @@ mod tests {
         let key = |code, mods| KeyEvent::new(code, mods);
         let none = KeyModifiers::NONE;
         let ctrl = KeyModifiers::CONTROL;
+<<<<<<< HEAD
         let mut app = test_app("", PathBuf::new());
         app.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
         let text =|app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
+=======
+        let mut app = App {
+            board: Board::default(),
+            col: 0,
+            row: 0,
+            path: PathBuf::new(),
+            input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
+            seen: None,
+            help: false,
+            pending_g: false,
+        };
+        let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
+>>>>>>> 579db3e (Add gg and G movements to select first or last item)
         for c in "buy milk now".chars() {
             app.handle_input_key(key(KeyCode::Char(c), none));
         }
@@ -422,6 +446,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn dd_deletes_only_on_second_d() {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         // A file from an earlier run would be reloaded and replace the test board.
@@ -450,6 +475,32 @@ mod tests {
         assert_eq!(app.board.items[0], vec!["one", "two"]);
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["two"]);
+=======
+    fn gg_and_g_jump_within_column() {
+        let mut app = App {
+            board: Board::parse("## Inbox\n\n- [ ] a\n- [ ] b\n- [ ] c\n"),
+            col: 0,
+            row: 1,
+            path: PathBuf::new(),
+            input: None,
+            seen: None,
+            help: false,
+            pending_g: false,
+        };
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
+        press(&mut app, 'G');
+        assert_eq!(app.row, 2);
+        press(&mut app, 'g');
+        assert_eq!(app.row, 2, "a single g does not move");
+        press(&mut app, 'g');
+        assert_eq!(app.row, 0);
+        press(&mut app, 'g');
+        press(&mut app, 'j');
+        assert_eq!(app.row, 1, "g then another key cancels the g");
+        assert!(!app.pending_g);
+        press(&mut app, 'G');
+        assert_eq!(app.row, 2);
+>>>>>>> 579db3e (Add gg and G movements to select first or last item)
     }
 
     #[test]
