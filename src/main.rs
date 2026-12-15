@@ -50,6 +50,7 @@ fn wrap(text: &str, width: usize) -> String {
 
 const HELP: &str = "\
 h l    select column
+1-4    jump to column
 j k    select item
 gg G   first or last item
 H L    move item to column
@@ -311,6 +312,8 @@ impl App {
             KeyCode::Char('q') => return Ok(false),
             KeyCode::Char('h') => self.col = self.col.saturating_sub(1),
             KeyCode::Char('l') => self.col = (self.col + 1).min(COLUMNS.len() - 1),
+            // Digits 1-4 select the matching column; the pattern keeps the index in range.
+            KeyCode::Char(c @ '1'..='4') => self.col = c as usize - '1' as usize,
             KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
             KeyCode::Char('j') => self.row += 1,
             KeyCode::Char('G') => self.row = self.board.items[self.col].len().saturating_sub(1),
@@ -356,7 +359,7 @@ impl App {
         }
         if self.help {
             let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(12)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::vertical([Constraint::Length(13)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
@@ -481,6 +484,22 @@ mod tests {
         assert!(!app.pending_g);
         app.handle_key(key('G')).unwrap();
         assert_eq!(app.row, 2);
+    }
+
+    #[test]
+    fn digits_select_column() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_digit_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] a\n- [ ] b\n", path);
+        app.handle_key(key('4')).unwrap();
+        assert_eq!(app.col, 3);
+        app.handle_key(key('1')).unwrap();
+        assert_eq!(app.col, 0);
+        app.handle_key(key('2')).unwrap();
+        assert_eq!(app.col, 1);
+        app.handle_key(key('9')).unwrap();
+        assert_eq!(app.col, 1, "digits outside 1-4 do nothing");
     }
 
     #[test]
