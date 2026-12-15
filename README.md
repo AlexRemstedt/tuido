@@ -11,6 +11,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 | Key | Action |
 |-----|--------|
 | `h` `l` | Select the previous or next column |
+| `1` `2` `3` `4` | Select Inbox, Doing, Waiting, or Done |
 | `j` `k` | Select the next or previous item |
 | `gg` `G` | Select the first or last item |
 | `H` `L` | Move the item to the previous or next column |
