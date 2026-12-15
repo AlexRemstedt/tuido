@@ -132,6 +132,59 @@ fn word_right(text: &[char], mut c: usize) -> usize {
     c
 }
 
+/// Cursor and editing keys, with the shell's line-editing keys. Shared by the input line and the filter.
+fn edit_text(t: &mut Vec<char>, c: &mut usize, event: KeyEvent) {
+    let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = event.modifiers.contains(KeyModifiers::ALT);
+    match event.code {
+        KeyCode::Left if ctrl || alt => *c = word_left(t, *c),
+        KeyCode::Right if ctrl || alt => *c = word_right(t, *c),
+        KeyCode::Left => *c = c.saturating_sub(1),
+        KeyCode::Right => *c = (*c + 1).min(t.len()),
+        KeyCode::Home => *c = 0,
+        KeyCode::End => *c = t.len(),
+        KeyCode::Backspace if ctrl || alt => {
+            let start = word_left(t, *c);
+            t.drain(start..*c);
+            *c = start;
+        }
+        KeyCode::Backspace if *c > 0 => {
+            *c -= 1;
+            t.remove(*c);
+        }
+        KeyCode::Delete if *c < t.len() => drop(t.remove(*c)),
+        KeyCode::Char(ch) if ctrl => match ch {
+            'a' => *c = 0,
+            'e' => *c = t.len(),
+            'b' => *c = c.saturating_sub(1),
+            'f' => *c = (*c + 1).min(t.len()),
+            'h' if *c > 0 => {
+                *c -= 1;
+                t.remove(*c);
+            }
+            'd' if *c < t.len() => drop(t.remove(*c)),
+            'u' => {
+                t.drain(..*c);
+                *c = 0;
+            }
+            'k' => t.truncate(*c),
+            'w' => {
+                let start = word_left(t, *c);
+                t.drain(start..*c);
+                *c = start;
+            }
+            _ => {}
+        },
+        KeyCode::Char('b') if alt => *c = word_left(t, *c),
+        KeyCode::Char('f') if alt => *c = word_right(t, *c),
+        KeyCode::Char(ch) if !alt => {
+            t.insert(*c, ch);
+            *c += 1;
+        }
+        _ => {}
+    }
+}
+
 struct App {
     board: Board,
     col: usize,
@@ -146,7 +199,9 @@ struct App {
     /// A `g` was pressed; a second `g` jumps to the first item.
     pending_g: bool,
     /// Items whose text contains this, ignoring case. Empty shows everything.
-    filter: String,
+    filter: Vec<char>,
+    /// Char index of the cursor in `filter`.
+    filter_cursor: usize,
     /// True while `/` is taking keys for the filter.
     filter_open: bool,
 }
@@ -154,10 +209,16 @@ struct App {
 impl App {
     /// Indexes into `board.items[col]` of the items the filter keeps, in order.
     fn visible(&self, col: usize) -> Vec<usize> {
-        let needle = self.filter.to_lowercase();
+        let needle: String = self.filter.iter().collect::<String>().to_lowercase();
         (0..self.board.items[col].len())
             .filter(|&i| self.board.items[col][i].to_lowercase().contains(&needle))
             .collect()
+    }
+
+    fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.filter_cursor = 0;
+        self.filter_open = false;
     }
 
     fn clamp_row(&mut self) {
@@ -209,13 +270,12 @@ impl App {
     /// Return true when the board changed.
     fn handle_input_key(&mut self, event: KeyEvent) -> bool {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = event.modifiers.contains(KeyModifiers::ALT);
         let input = self.input.as_mut().expect("input is open");
-        let (t, c) = (&mut input.text, &mut input.cursor);
         match event.code {
             KeyCode::Esc => self.input = None,
+            KeyCode::Char('c') if ctrl => self.input = None,
             KeyCode::Enter => {
-                let text: String = t.iter().collect();
+                let text: String = input.text.iter().collect();
                 let text = text.trim().to_string();
                 let editing = input.editing;
                 self.input = None;
@@ -229,52 +289,7 @@ impl App {
                 }
                 return true;
             }
-            KeyCode::Left if ctrl || alt => *c = word_left(t, *c),
-            KeyCode::Right if ctrl || alt => *c = word_right(t, *c),
-            KeyCode::Left => *c = c.saturating_sub(1),
-            KeyCode::Right => *c = (*c + 1).min(t.len()),
-            KeyCode::Home => *c = 0,
-            KeyCode::End => *c = t.len(),
-            KeyCode::Backspace if ctrl || alt => {
-                let start = word_left(t, *c);
-                t.drain(start..*c);
-                *c = start;
-            }
-            KeyCode::Backspace if *c > 0 => {
-                *c -= 1;
-                t.remove(*c);
-            }
-            KeyCode::Delete if *c < t.len() => drop(t.remove(*c)),
-            KeyCode::Char(ch) if ctrl => match ch {
-                'c' => self.input = None,
-                'a' => *c = 0,
-                'e' => *c = t.len(),
-                'b' => *c = c.saturating_sub(1),
-                'f' => *c = (*c + 1).min(t.len()),
-                'h' if *c > 0 => {
-                    *c -= 1;
-                    t.remove(*c);
-                }
-                'd' if *c < t.len() => drop(t.remove(*c)),
-                'u' => {
-                    t.drain(..*c);
-                    *c = 0;
-                }
-                'k' => t.truncate(*c),
-                'w' => {
-                    let start = word_left(t, *c);
-                    t.drain(start..*c);
-                    *c = start;
-                }
-                _ => {}
-            },
-            KeyCode::Char('b') if alt => *c = word_left(t, *c),
-            KeyCode::Char('f') if alt => *c = word_right(t, *c),
-            KeyCode::Char(ch) if !alt => {
-                t.insert(*c, ch);
-                *c += 1;
-            }
-            _ => {}
+            _ => edit_text(&mut input.text, &mut input.cursor, event),
         }
         false
     }
@@ -295,14 +310,10 @@ impl App {
         }
         if self.filter_open {
             match key {
-                KeyCode::Char(c) => self.filter.push(c),
-                KeyCode::Backspace => drop(self.filter.pop()),
                 KeyCode::Enter => self.filter_open = false,
-                KeyCode::Esc => {
-                    self.filter.clear();
-                    self.filter_open = false;
-                }
-                _ => {}
+                KeyCode::Esc => self.clear_filter(),
+                KeyCode::Char('c') if event.modifiers.contains(KeyModifiers::CONTROL) => self.clear_filter(),
+                _ => edit_text(&mut self.filter, &mut self.filter_cursor, event),
             }
             self.clamp_row();
             return Ok(true);
@@ -328,7 +339,7 @@ impl App {
                 changed = false;
             }
             KeyCode::Esc => {
-                self.filter.clear();
+                self.clear_filter();
                 changed = false;
             }
             KeyCode::Char('e') if has_item => {
@@ -380,9 +391,10 @@ impl App {
             frame.render_widget(Paragraph::new(format!("{prompt}{text}")), input_area);
             frame.set_cursor_position((input_area.x + (prompt.len() + input.cursor) as u16, input_area.y));
         } else if self.filter_open || !self.filter.is_empty() {
-            frame.render_widget(Paragraph::new(format!("/{}", self.filter)), input_area);
+            let text: String = self.filter.iter().collect();
+            frame.render_widget(Paragraph::new(format!("/{text}")), input_area);
             if self.filter_open {
-                frame.set_cursor_position((input_area.x + 1 + self.filter.chars().count() as u16, input_area.y));
+                frame.set_cursor_position((input_area.x + 1 + self.filter_cursor as u16, input_area.y));
             }
         }
         for (col, name) in COLUMNS.iter().enumerate() {
@@ -414,7 +426,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: String::new(), filter_open: false };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -433,7 +445,7 @@ mod tests {
     use super::*;
 
     fn test_app(text: &str, path: PathBuf) -> App {
-        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: String::new(), filter_open: false }
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false }
     }
 
     #[test]
@@ -562,6 +574,26 @@ mod tests {
         assert_eq!(app.board.items[0], vec!["milk", "Bread"]);
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert_eq!(app.visible(0), vec![0, 1]);
+    }
+
+    #[test]
+    fn filter_takes_line_editing_keys() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let path = env::temp_dir().join("tuido_filter_edit_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] ab x\n- [ ] cd\n", path);
+        app.handle_key(key('/')).unwrap();
+        for c in "ab cd".chars() {
+            app.handle_key(key(c)).unwrap();
+        }
+        app.handle_key(ctrl('w')).unwrap();
+        assert_eq!(app.filter.iter().collect::<String>(), "ab ");
+        assert_eq!(app.visible(0), vec![0]);
+        app.handle_key(ctrl('a')).unwrap();
+        assert_eq!(app.filter_cursor, 0);
+        app.handle_key(ctrl('c')).unwrap();
+        assert!(!app.filter_open && app.filter.is_empty());
     }
 
     #[test]
