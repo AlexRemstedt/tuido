@@ -343,7 +343,7 @@ impl App {
         }
         for (col, name) in COLUMNS.iter().enumerate() {
             let active = col == self.col;
-            let mut block = Block::bordered().title(*name);
+            let mut block = Block::bordered().title(format!("[{}] {name}", col + 1));
             if active {
                 block = block.border_style(Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD));
             }
