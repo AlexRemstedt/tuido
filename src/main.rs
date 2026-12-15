@@ -386,7 +386,7 @@ mod tests {
     use super::*;
 
     fn test_app(text: &str, path: PathBuf) -> App {
-        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None }
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false }
     }
 
     #[test]
@@ -413,23 +413,9 @@ mod tests {
         let key = |code, mods| KeyEvent::new(code, mods);
         let none = KeyModifiers::NONE;
         let ctrl = KeyModifiers::CONTROL;
-<<<<<<< HEAD
         let mut app = test_app("", PathBuf::new());
         app.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
         let text =|app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
-=======
-        let mut app = App {
-            board: Board::default(),
-            col: 0,
-            row: 0,
-            path: PathBuf::new(),
-            input: Some(Input { text: Vec::new(), cursor: 0, editing: false }),
-            seen: None,
-            help: false,
-            pending_g: false,
-        };
-        let text = |app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
->>>>>>> 579db3e (Add gg and G movements to select first or last item)
         for c in "buy milk now".chars() {
             app.handle_input_key(key(KeyCode::Char(c), none));
         }
@@ -446,7 +432,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn dd_deletes_only_on_second_d() {
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         // A file from an earlier run would be reloaded and replace the test board.
@@ -475,32 +460,27 @@ mod tests {
         assert_eq!(app.board.items[0], vec!["one", "two"]);
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["two"]);
-=======
+    }
+
+    #[test]
     fn gg_and_g_jump_within_column() {
-        let mut app = App {
-            board: Board::parse("## Inbox\n\n- [ ] a\n- [ ] b\n- [ ] c\n"),
-            col: 0,
-            row: 1,
-            path: PathBuf::new(),
-            input: None,
-            seen: None,
-            help: false,
-            pending_g: false,
-        };
-        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
-        press(&mut app, 'G');
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_gg_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] a\n- [ ] b\n- [ ] c\n", path);
+        app.row = 1;
+        app.handle_key(key('G')).unwrap();
         assert_eq!(app.row, 2);
-        press(&mut app, 'g');
+        app.handle_key(key('g')).unwrap();
         assert_eq!(app.row, 2, "a single g does not move");
-        press(&mut app, 'g');
+        app.handle_key(key('g')).unwrap();
         assert_eq!(app.row, 0);
-        press(&mut app, 'g');
-        press(&mut app, 'j');
+        app.handle_key(key('g')).unwrap();
+        app.handle_key(key('j')).unwrap();
         assert_eq!(app.row, 1, "g then another key cancels the g");
         assert!(!app.pending_g);
-        press(&mut app, 'G');
+        app.handle_key(key('G')).unwrap();
         assert_eq!(app.row, 2);
->>>>>>> 579db3e (Add gg and G movements to select first or last item)
     }
 
     #[test]
