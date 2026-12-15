@@ -55,6 +55,7 @@ j k    select item
 gg G   first or last item
 H L    move item to column
 J K    move item up or down
+/      filter items, Esc clears
 a      add item to Inbox
 e      edit item
 dd     delete item
@@ -144,11 +145,23 @@ struct App {
     pending_delete: Option<Instant>,
     /// A `g` was pressed; a second `g` jumps to the first item.
     pending_g: bool,
+    /// Items whose text contains this, ignoring case. Empty shows everything.
+    filter: String,
+    /// True while `/` is taking keys for the filter.
+    filter_open: bool,
 }
 
 impl App {
+    /// Indexes into `board.items[col]` of the items the filter keeps, in order.
+    fn visible(&self, col: usize) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        (0..self.board.items[col].len())
+            .filter(|&i| self.board.items[col][i].to_lowercase().contains(&needle))
+            .collect()
+    }
+
     fn clamp_row(&mut self) {
-        self.row = self.row.min(self.board.items[self.col].len().saturating_sub(1));
+        self.row = self.row.min(self.visible(self.col).len().saturating_sub(1));
     }
 
     fn save(&mut self) -> std::io::Result<()> {
@@ -170,23 +183,25 @@ impl App {
 
     /// Move the selected item to another column.
     fn move_item_to(&mut self, col: usize) {
-        if col == self.col || self.row >= self.board.items[self.col].len() {
+        let Some(&sel) = self.visible(self.col).get(self.row) else { return };
+        if col == self.col {
             return;
         }
-        let item = self.board.items[self.col].remove(self.row);
+        let item = self.board.items[self.col].remove(sel);
         self.board.items[col].push(item);
         self.col = col;
-        self.row = self.board.items[col].len() - 1;
+        // The filter is text only, so the moved item still shows, last in its new column.
+        self.row = self.visible(col).len() - 1;
     }
 
-    /// Swap the selected item with its neighbour in the same column.
+    /// Swap the selected item with its neighbour among the shown items in the same column.
     fn move_item_by(&mut self, delta: isize) {
-        let len = self.board.items[self.col].len();
+        let vis = self.visible(self.col);
         let to = self.row as isize + delta;
-        if to < 0 || to as usize >= len || self.row >= len {
+        if to < 0 || to as usize >= vis.len() || self.row >= vis.len() {
             return;
         }
-        self.board.items[self.col].swap(self.row, to as usize);
+        self.board.items[self.col].swap(vis[self.row], vis[to as usize]);
         self.row = to as usize;
     }
 
@@ -278,7 +293,23 @@ impl App {
             }
             return Ok(true);
         }
-        let has_item = self.row < self.board.items[self.col].len();
+        if self.filter_open {
+            match key {
+                KeyCode::Char(c) => self.filter.push(c),
+                KeyCode::Backspace => drop(self.filter.pop()),
+                KeyCode::Enter => self.filter_open = false,
+                KeyCode::Esc => {
+                    self.filter.clear();
+                    self.filter_open = false;
+                }
+                _ => {}
+            }
+            self.clamp_row();
+            return Ok(true);
+        }
+        // Index into `board.items[col]` of the selected item; out of range when none is selected.
+        let sel = self.visible(self.col).get(self.row).copied().unwrap_or(usize::MAX);
+        let has_item = sel < self.board.items[self.col].len();
         let pending_delete = std::mem::take(&mut self.pending_delete)
             .is_some_and(|since| since.elapsed() < DELETE_TIMEOUT);
         let after_g = std::mem::take(&mut self.pending_g);
@@ -292,12 +323,20 @@ impl App {
                 self.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
                 changed = false;
             }
+            KeyCode::Char('/') => {
+                self.filter_open = true;
+                changed = false;
+            }
+            KeyCode::Esc => {
+                self.filter.clear();
+                changed = false;
+            }
             KeyCode::Char('e') if has_item => {
-                let text: Vec<char> = self.board.items[self.col][self.row].chars().collect();
+                let text: Vec<char> = self.board.items[self.col][sel].chars().collect();
                 self.input = Some(Input { cursor: text.len(), text, editing: true });
                 changed = false;
             }
-            KeyCode::Char('d') if pending_delete && has_item => drop(self.board.items[self.col].remove(self.row)),
+            KeyCode::Char('d') if pending_delete && has_item => drop(self.board.items[self.col].remove(sel)),
             KeyCode::Char('d') => {
                 self.pending_delete = Some(Instant::now());
                 changed = false;
@@ -316,7 +355,7 @@ impl App {
             KeyCode::Char(c @ '1'..='4') => self.col = c as usize - '1' as usize,
             KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
             KeyCode::Char('j') => self.row += 1,
-            KeyCode::Char('G') => self.row = self.board.items[self.col].len().saturating_sub(1),
+            KeyCode::Char('G') => self.row = self.visible(self.col).len().saturating_sub(1),
             KeyCode::Char('g') if after_g => self.row = 0,
             KeyCode::Char('g') => {
                 self.pending_g = true;
@@ -340,6 +379,11 @@ impl App {
             let text: String = input.text.iter().collect();
             frame.render_widget(Paragraph::new(format!("{prompt}{text}")), input_area);
             frame.set_cursor_position((input_area.x + (prompt.len() + input.cursor) as u16, input_area.y));
+        } else if self.filter_open || !self.filter.is_empty() {
+            frame.render_widget(Paragraph::new(format!("/{}", self.filter)), input_area);
+            if self.filter_open {
+                frame.set_cursor_position((input_area.x + 1 + self.filter.chars().count() as u16, input_area.y));
+            }
         }
         for (col, name) in COLUMNS.iter().enumerate() {
             let active = col == self.col;
@@ -348,7 +392,7 @@ impl App {
                 block = block.border_style(Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD));
             }
             let width = areas[col].width.saturating_sub(2) as usize;
-            let list = List::new(self.board.items[col].iter().map(|item| wrap(item, width)))
+            let list = List::new(self.visible(col).into_iter().map(|i| wrap(&self.board.items[col][i], width)))
                 .block(block)
                 .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
             let mut state = ListState::default();
@@ -359,7 +403,7 @@ impl App {
         }
         if self.help {
             let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(13)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::vertical([Constraint::Length(14)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
@@ -370,7 +414,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: String::new(), filter_open: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -389,7 +433,7 @@ mod tests {
     use super::*;
 
     fn test_app(text: &str, path: PathBuf) -> App {
-        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false }
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: String::new(), filter_open: false }
     }
 
     #[test]
@@ -500,6 +544,24 @@ mod tests {
         assert_eq!(app.col, 1);
         app.handle_key(key('9')).unwrap();
         assert_eq!(app.col, 1, "digits outside 1-4 do nothing");
+    }
+
+    #[test]
+    fn filter_shows_only_matches_and_moves_within_them() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_filter_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] milk\n- [ ] Bread\n- [ ] eggs\n", path);
+        app.handle_key(key('/')).unwrap();
+        app.handle_key(key('e')).unwrap();
+        assert_eq!(app.visible(0), vec![1, 2], "case-insensitive match on Bread and eggs");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        app.handle_key(key('j')).unwrap(); // selects eggs, the second shown item
+        app.handle_key(key('d')).unwrap();
+        app.handle_key(key('d')).unwrap();
+        assert_eq!(app.board.items[0], vec!["milk", "Bread"]);
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.visible(0), vec![0, 1]);
     }
 
     #[test]
