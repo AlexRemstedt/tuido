@@ -47,6 +47,10 @@ tuido writes the file after every change. It reads the file again when another p
 
 ## Install
 
+Download the archive for your platform from the [latest release](https://github.com/AlexRemstedt/tuido/releases/latest). It holds the `tuido` binary. Releases are built for Linux on x86_64 and aarch64.
+
+Or build it from source:
+
 ```sh
 cargo install --path .
 ```
