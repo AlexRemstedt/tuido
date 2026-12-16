@@ -3,16 +3,12 @@
 All notable changes to tuido are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
-
-### Added
-- Pushing a `v*` tag publishes a GitHub release with Linux x86_64 and aarch64 binaries.
-
 ## [0.5.0] - 2026-12-15
 
 ### Added
 - `/` filters items by text, ignoring case. `Enter` keeps the filter and `Esc` clears it.
 - The filter takes the same line-editing keys as the add and edit input.
+- Pushing a `v*` tag publishes a GitHub release with static Linux x86_64 and aarch64 binaries.
 
 ### Changed
 - The help overlay is one row taller to fit the new key.
