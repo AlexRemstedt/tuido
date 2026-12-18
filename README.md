@@ -16,6 +16,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 | `gg` `G` | Select the first or last item |
 | `/` | Filter items by text. `Enter` keeps the filter, `Esc` clears it. |
 | `H` `L` | Move the item to the previous or next column |
+| `X` | Mark the item done: move it to Done and select the next item |
 | `J` `K` | Move the item down or up |
 | `a` | Add an item to Inbox |
 | `e` | Edit the item |

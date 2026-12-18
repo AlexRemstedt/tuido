@@ -54,6 +54,7 @@ h l    select column
 j k    select item
 gg G   first or last item
 H L    move item to column
+X      mark item done
 J K    move item up or down
 /      filter items, Esc clears
 a      add item to Inbox
@@ -354,6 +355,11 @@ impl App {
             }
             KeyCode::Char('H') => self.move_item_to(self.col.saturating_sub(1)),
             KeyCode::Char('L') => self.move_item_to((self.col + 1).min(COLUMNS.len() - 1)),
+            // Mark done: the item goes to Done, the cursor stays and lands on the next item.
+            KeyCode::Char('X') if has_item && self.col != 3 => {
+                let item = self.board.items[self.col].remove(sel);
+                self.board.items[3].push(item);
+            }
             KeyCode::Char('K') => self.move_item_by(-1),
             KeyCode::Char('J') => self.move_item_by(1),
             _ => changed = false,
@@ -415,7 +421,7 @@ impl App {
         }
         if self.help {
             let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(14)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::vertical([Constraint::Length(15)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
@@ -594,6 +600,25 @@ mod tests {
         assert_eq!(app.filter_cursor, 0);
         app.handle_key(ctrl('c')).unwrap();
         assert!(!app.filter_open && app.filter.is_empty());
+    }
+
+    #[test]
+    fn x_marks_done_and_keeps_the_cursor() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_mark_done_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] hello\n- [ ] how are you\n- [ ] good\n", path.clone());
+        app.row = 1;
+        app.handle_key(key('X')).unwrap();
+        assert_eq!(app.board.items[0], vec!["hello", "good"]);
+        assert_eq!(app.board.items[3], vec!["how are you"]);
+        assert_eq!((app.col, app.row), (0, 1), "cursor stays on the next item");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("- [x] how are you"));
+        app.handle_key(key('X')).unwrap();
+        assert_eq!((app.col, app.row), (0, 0), "last item done: cursor clamps up");
+        app.handle_key(key('4')).unwrap();
+        app.handle_key(key('X')).unwrap();
+        assert_eq!(app.board.items[3], vec!["how are you", "good"], "X in Done does nothing");
     }
 
     #[test]
