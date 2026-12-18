@@ -1,7 +1,7 @@
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Clear, List, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
@@ -129,7 +129,10 @@ impl Board {
             } else if after_item && line.starts_with([' ', '\t']) && !line.trim().is_empty() {
                 let item = board.items[col].last_mut().expect("an item was parsed");
                 match line.trim().strip_prefix("created: ") {
-                    Some(date) if item.created.is_none() => item.created = Some(date.to_string()),
+                    // Only the first indented line, so a note that starts with `created: ` stays a note.
+                    Some(date) if item.created.is_none() && item.notes.is_empty() => {
+                        item.created = Some(date.to_string())
+                    }
                     _ => item.notes.push(line.trim().to_string()),
                 }
             }
@@ -349,13 +352,13 @@ impl App {
                 if text.is_empty() {
                     return false;
                 }
-                match mode {
-                    Mode::Edit => self.board.items[self.col][self.row].text = text,
-                    Mode::Add => self.board.items[0].push(Item { text, created: Some(today()), notes: Vec::new() }),
-                    Mode::Note => {
-                        let Some(&sel) = self.visible(self.col).get(self.row) else { return false };
-                        self.board.items[self.col][sel].notes.push(text);
-                    }
+                // `row` counts only the items the filter shows, so look up the item through `visible`.
+                let sel = self.visible(self.col).get(self.row).copied();
+                match (mode, sel) {
+                    (Mode::Add, _) => self.board.items[0].push(Item { text, created: Some(today()), notes: Vec::new() }),
+                    (Mode::Edit, Some(sel)) => self.board.items[self.col][sel].text = text,
+                    (Mode::Note, Some(sel)) => self.board.items[self.col][sel].notes.push(text),
+                    _ => return false,
                 }
                 return true;
             }
@@ -506,16 +509,19 @@ impl App {
             frame.render_stateful_widget(list, areas[col], &mut state);
         }
         if self.help {
-            let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
+            let [area] = Layout::horizontal([Constraint::Length(33)]).flex(Flex::Center).areas(board_area);
             let [area] = Layout::vertical([Constraint::Length(16)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
         if let Some(&sel) = self.visible(self.col).get(self.row).filter(|_| self.view) {
             let item = &self.board.items[self.col][sel];
+            let [area] = Layout::horizontal([Constraint::Percentage(60)]).flex(Flex::Center).areas(board_area);
+            let [area] = Layout::vertical([Constraint::Percentage(60)]).flex(Flex::Center).areas(area);
+            let width = area.width.saturating_sub(2) as usize;
             let mut text = format!(
                 "{}\n\ncolumn: {}\ncreated: {}\n",
-                item.text,
+                wrap(&item.text, width),
                 COLUMNS[self.col],
                 item.created.as_deref().unwrap_or("unknown")
             );
@@ -523,13 +529,13 @@ impl App {
                 text.push_str("\nthread:\n");
             }
             for note in &item.notes {
-                text.push_str(&format!("\u{2022} {note}\n"));
+                text.push_str(&format!("{}\n", wrap(note, width)));
             }
-            let [area] = Layout::horizontal([Constraint::Percentage(60)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Percentage(60)]).flex(Flex::Center).areas(area);
+            // Wrapped by hand, so the line count is exact: scroll until the newest note shows.
+            let skip = (text.lines().count() as u16).saturating_sub(area.height.saturating_sub(2));
             let block = Block::bordered().title("Item").title_bottom("a add note, any key closes");
             frame.render_widget(Clear, area);
-            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), area);
+            frame.render_widget(Paragraph::new(text).scroll((skip, 0)).block(block), area);
         }
     }
 }
@@ -684,6 +690,10 @@ mod tests {
         app.handle_key(key('d')).unwrap();
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["milk", "Bread"]);
+        app.handle_key(key('e')).unwrap(); // the cursor is on Bread, the only shown item
+        app.handle_key(key('x')).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.board.items[0], vec!["milk", "Breadx"], "edit changes the shown item, not row 0");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert_eq!(app.visible(0), vec![0, 1]);
     }
@@ -744,6 +754,9 @@ mod tests {
         assert_eq!(board.to_markdown(), text);
         let board = Board::parse("  stray\n## Doing\n  stray\n- [ ] a\n## Waiting\n  stray\n");
         assert!(board.items[1][0].notes.is_empty(), "indented lines after a heading are dropped");
+        let board = Board::parse("- [ ] a\n  note\n  created: later\n");
+        assert_eq!(board.items[0][0].created, None, "created: counts only as the first indented line");
+        assert_eq!(board.items[0][0].notes, vec!["note", "created: later"]);
     }
 
     #[test]
@@ -766,6 +779,10 @@ mod tests {
         assert!(screen.contains("created: unknown") && screen.contains("\u{2022} quote sent"));
         assert_eq!(app.board.items[0][0].notes, vec!["quote sent"]);
         assert!(std::fs::read_to_string(&path).unwrap().contains("- [ ] call\n  quote sent\n"));
+        app.board.items[0][0].notes.extend((1..=20).map(|i| format!("note {i}")));
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("note 20"), "a long thread scrolls to the newest note");
         app.handle_key(key(KeyCode::Char('j'))).unwrap();
         assert!(!app.view, "any other key closes the box");
         assert_eq!(app.row, 0, "the closing key does nothing else");
