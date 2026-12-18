@@ -7,9 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `X` marks the selected item done. It moves to Done and the cursor stays in its column, on the next item.
+- `Enter` opens the selected item in a box with its column, created date and notes. `a` in the box adds a note.
+- New items get a `created:` line with the date. Indented lines under an item are kept as its notes.
 
 ### Changed
-- The help overlay is one row taller to fit the new key.
+- The help overlay is two rows taller to fit the new keys.
 
 ## [0.5.0] - 2026-12-15
 

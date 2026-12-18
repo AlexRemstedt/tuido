@@ -14,6 +14,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 | `1` `2` `3` `4` | Select Inbox, Doing, Waiting, or Done |
 | `j` `k` | Select the next or previous item |
 | `gg` `G` | Select the first or last item |
+| `Enter` | Open the item: its text, column, created date and notes. `a` adds a note. Any other key closes it. |
 | `/` | Filter items by text. `Enter` keeps the filter, `Esc` clears it. |
 | `H` `L` | Move the item to the previous or next column |
 | `X` | Mark the item done: move it to Done and select the next item |
@@ -28,12 +29,14 @@ In the input line, press Enter to accept. Press Esc to cancel.
 
 ## File format
 
-Each column is a `##` heading. Each item is one `- [ ]` line. Items under Done are `- [x]`.
+Each column is a `##` heading. Each item is one `- [ ]` line. Items under Done are `- [x]`. Indented lines under an item belong to it: `created:` holds the date the item was added, in UTC, and the other lines are its notes.
 
 ```markdown
 ## Inbox
 
 - [ ] Call the supplier
+  created: 2026-12-18
+  Asked for a quote
 
 ## Doing
 
