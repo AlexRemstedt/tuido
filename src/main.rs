@@ -162,7 +162,7 @@ impl Board {
 }
 
 /// What the input line does on Enter.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Mode {
     /// Add an item to Inbox.
     Add,
