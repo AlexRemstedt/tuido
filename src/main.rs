@@ -51,6 +51,7 @@ fn wrap(text: &str, width: usize) -> String {
 const HELP: &str = "\
 h l    select column
 1-4    jump to column
++ _    widen or narrow column
 j k    select item
 gg G   first or last item
 H L    move item to column
@@ -205,6 +206,8 @@ struct App {
     filter_cursor: usize,
     /// True while `/` is taking keys for the filter.
     filter_open: bool,
+    /// Width of the selected column: 0 all equal, 1 half the screen, 2 the whole screen.
+    zoom: u8,
 }
 
 impl App {
@@ -370,6 +373,9 @@ impl App {
             KeyCode::Char('l') => self.col = (self.col + 1).min(COLUMNS.len() - 1),
             // Digits 1-4 select the matching column; the pattern keeps the index in range.
             KeyCode::Char(c @ '1'..='4') => self.col = c as usize - '1' as usize,
+            // Cycle the zoom like lazygit's screen modes.
+            KeyCode::Char('+') => self.zoom = (self.zoom + 1) % 3,
+            KeyCode::Char('_') => self.zoom = (self.zoom + 2) % 3,
             KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
             KeyCode::Char('j') => self.row += 1,
             KeyCode::Char('G') => self.row = self.visible(self.col).len().saturating_sub(1),
@@ -390,7 +396,14 @@ impl App {
     fn draw(&self, frame: &mut Frame) {
         let [board_area, input_area] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-        let areas = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(board_area);
+        let areas = Layout::horizontal((0..COLUMNS.len()).map(|col| match (self.zoom, col == self.col) {
+            (0, _) => Constraint::Ratio(1, 4),
+            (1, true) => Constraint::Ratio(1, 2),
+            (1, false) => Constraint::Ratio(1, 6),
+            (_, true) => Constraint::Fill(1),
+            (_, false) => Constraint::Length(0),
+        }))
+        .split(board_area);
         if let Some(input) = &self.input {
             let prompt = if input.editing { "edit: " } else { "add: " };
             let text: String = input.text.iter().collect();
@@ -421,7 +434,7 @@ impl App {
         }
         if self.help {
             let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(15)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::vertical([Constraint::Length(16)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
         }
@@ -432,7 +445,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0 };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -451,7 +464,7 @@ mod tests {
     use super::*;
 
     fn test_app(text: &str, path: PathBuf) -> App {
-        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false }
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0 }
     }
 
     #[test]
@@ -619,6 +632,33 @@ mod tests {
         app.handle_key(key('4')).unwrap();
         app.handle_key(key('X')).unwrap();
         assert_eq!(app.board.items[3], vec!["how are you", "good"], "X in Done does nothing");
+    }
+
+    #[test]
+    fn plus_and_underscore_cycle_the_zoom() {
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let mut app = test_app("", PathBuf::new());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+        // Screen x of each column's title in the top row; None when the column is hidden.
+        let mut title_x = |app: &App| {
+            let buf = terminal.draw(|frame| app.draw(frame)).unwrap().buffer.clone();
+            let row: String = (0..80).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+            (1..=COLUMNS.len())
+                .map(|n| row.find(&format!("[{n}]")).map(|i| row[..i].chars().count()))
+                .collect::<Vec<_>>()
+        };
+        app.handle_key(key('2')).unwrap();
+        assert_eq!(title_x(&app), vec![Some(1), Some(21), Some(41), Some(61)]);
+        app.handle_key(key('+')).unwrap();
+        assert_eq!(title_x(&app), vec![Some(1), Some(14), Some(54), Some(68)], "half: Doing takes 40 of 80");
+        app.handle_key(key('+')).unwrap();
+        assert_eq!(title_x(&app), vec![None, Some(1), None, None], "full: only the selected column shows");
+        app.handle_key(key('l')).unwrap();
+        assert_eq!(title_x(&app), vec![None, None, Some(1), None], "the zoom follows the selection");
+        app.handle_key(key('+')).unwrap();
+        assert_eq!(app.zoom, 0, "+ wraps around to all equal");
+        app.handle_key(key('_')).unwrap();
+        assert_eq!(app.zoom, 2, "_ steps back");
     }
 
     #[test]

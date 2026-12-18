@@ -7,9 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `X` marks the selected item done. It moves to Done and the cursor stays in its column, on the next item.
+- `+` focuses the selected column, like lazygit's screen modes. Each press widens it to half the screen, then the whole screen, then back to all columns equal. `_` steps the other way.
 
 ### Changed
-- The help overlay is one row taller to fit the new key.
+- The help overlay is two rows taller to fit the new keys.
 
 ## [0.5.0] - 2026-12-15
 
