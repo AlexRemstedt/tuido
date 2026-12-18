@@ -12,6 +12,7 @@ tuido starts in the current directory. It walks up to your home directory. It op
 |-----|--------|
 | `h` `l` | Select the previous or next column |
 | `1` `2` `3` `4` | Select Inbox, Doing, Waiting, or Done |
+| `+` `_` | Focus the column: make it half the screen, then the whole screen, then all equal again. `_` steps back. |
 | `j` `k` | Select the next or previous item |
 | `gg` `G` | Select the first or last item |
 | `/` | Filter items by text. `Enter` keeps the filter, `Esc` clears it. |
