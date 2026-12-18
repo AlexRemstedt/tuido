@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New items get a `created:` line with the date. Indented lines under an item are kept as its notes.
 
 ### Changed
-- The help overlay is two rows taller to fit the new keys.
+- The help overlay is three rows taller and one column wider to fit the new keys.
 
 ## [0.5.0] - 2026-12-15
 
