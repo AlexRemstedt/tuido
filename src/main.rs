@@ -5,13 +5,33 @@ use ratatui::widgets::{Block, Clear, List, ListState, Paragraph};
 use ratatui::Frame;
 use std::env;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long the first `d` waits for the second. A global until config exists.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn mtime(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Days since 1970-01-01 as YYYY-MM-DD. Howard Hinnant's civil_from_days.
+fn civil_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// shortcut: the date is UTC, so near midnight it can be a day off; add a date crate if local time matters.
+fn today() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    civil_date((secs / 86_400) as i64)
 }
 
 /// Walk up from the current directory to $HOME and return the first todo.md.
@@ -53,6 +73,7 @@ h l    select column
 1-4    jump to column
 + _    widen or narrow column
 j k    select item
+Enter  open item, a adds a note
 gg G   first or last item
 H L    move item to column
 X      mark item done
@@ -66,25 +87,60 @@ q      quit";
 
 const COLUMNS: [&str; 4] = ["Inbox", "Doing", "Waiting", "Done"];
 
+/// A task, with the indented lines under it in the file: its created date and its thread of notes.
+#[derive(Debug, Default)]
+struct Item {
+    text: String,
+    /// From a `created: YYYY-MM-DD` line. None for items written before tuido kept dates.
+    created: Option<String>,
+    notes: Vec<String>,
+}
+
+#[cfg(test)]
+impl PartialEq<&str> for Item {
+    fn eq(&self, text: &&str) -> bool {
+        self.text == *text
+    }
+}
+
 #[derive(Default)]
 struct Board {
-    items: [Vec<String>; 4],
+    items: [Vec<Item>; 4],
 }
 
 impl Board {
     /// Each `## Name` selects a column. Each `- [ ] text` or `- [x] text` is an item.
+    /// Indented lines after an item belong to it: `created: ` sets its date, the rest are notes.
     /// Lines before a heading, or under an unknown heading, go to Inbox. Other lines are dropped.
     fn parse(text: &str) -> Board {
         let mut board = Board::default();
         let mut col = 0;
+        // False after a heading, so indented lines there do not join the previous column's last item.
+        let mut after_item = false;
         for line in text.lines() {
             if let Some(name) = line.strip_prefix("## ") {
                 col = COLUMNS.iter().position(|c| *c == name.trim()).unwrap_or(0);
+                after_item = false;
             } else if let Some(item) = line
                 .strip_prefix("- [ ] ")
                 .or_else(|| line.strip_prefix("- [x] "))
             {
-                board.items[col].push(item.to_string());
+                board.items[col].push(Item { text: item.to_string(), ..Item::default() });
+                after_item = true;
+            } else if after_item && line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+                let item = board.items[col].last_mut().expect("an item was parsed");
+                match line.trim().strip_prefix("created: ") {
+                    // Only the first indented line, so a note that starts with `created: ` stays a note.
+                    Some(date) if item.created.is_none() && item.notes.is_empty() => {
+                        item.created = Some(date.to_string())
+                    }
+                    // Strip one indent level only, so deeper nesting under the item round-trips.
+                    _ => {
+                        let line = line.trim_end();
+                        let note = line.strip_prefix("  ").or_else(|| line.strip_prefix('\t'));
+                        item.notes.push(note.unwrap_or(line.trim_start()).to_string())
+                    }
+                }
             }
         }
         board
@@ -96,7 +152,13 @@ impl Board {
             let mark = if *name == "Done" { "x" } else { " " };
             out.push_str(&format!("## {name}\n\n"));
             for item in &self.items[col] {
-                out.push_str(&format!("- [{mark}] {item}\n"));
+                out.push_str(&format!("- [{mark}] {}\n", item.text));
+                if let Some(date) = &item.created {
+                    out.push_str(&format!("  created: {date}\n"));
+                }
+                for note in &item.notes {
+                    out.push_str(&format!("  {note}\n"));
+                }
             }
             out.push('\n');
         }
@@ -104,12 +166,22 @@ impl Board {
     }
 }
 
+/// What the input line does on Enter.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Add an item to Inbox.
+    Add,
+    /// Replace the selected item's text.
+    Edit,
+    /// Add a note to the selected item's thread.
+    Note,
+}
+
 /// Open input line. `cursor` is a char index into `text`.
 struct Input {
     text: Vec<char>,
     cursor: usize,
-    /// True when it edits the selected item, false when it adds to Inbox.
-    editing: bool,
+    mode: Mode,
 }
 
 /// Start of the word before `c`, as the shell's Ctrl-W and Alt-b use it.
@@ -208,6 +280,8 @@ struct App {
     filter_open: bool,
     /// Width of the selected column: 0 all equal, 1 half the screen, 2 the whole screen.
     zoom: u8,
+    /// The box with the selected item's details and thread is open.
+    view: bool,
 }
 
 impl App {
@@ -215,7 +289,7 @@ impl App {
     fn visible(&self, col: usize) -> Vec<usize> {
         let needle: String = self.filter.iter().collect::<String>().to_lowercase();
         (0..self.board.items[col].len())
-            .filter(|&i| self.board.items[col][i].to_lowercase().contains(&needle))
+            .filter(|&i| self.board.items[col][i].text.to_lowercase().contains(&needle))
             .collect()
     }
 
@@ -281,15 +355,18 @@ impl App {
             KeyCode::Enter => {
                 let text: String = input.text.iter().collect();
                 let text = text.trim().to_string();
-                let editing = input.editing;
+                let mode = input.mode;
                 self.input = None;
                 if text.is_empty() {
                     return false;
                 }
-                if editing {
-                    self.board.items[self.col][self.row] = text;
-                } else {
-                    self.board.items[0].push(text);
+                // `row` counts only the items the filter shows, so look up the item through `visible`.
+                let sel = self.visible(self.col).get(self.row).copied();
+                match (mode, sel) {
+                    (Mode::Add, _) => self.board.items[0].push(Item { text, created: Some(today()), notes: Vec::new() }),
+                    (Mode::Edit, Some(sel)) => self.board.items[self.col][sel].text = text,
+                    (Mode::Note, Some(sel)) => self.board.items[self.col][sel].notes.push(text),
+                    _ => return false,
                 }
                 return true;
             }
@@ -309,6 +386,15 @@ impl App {
         if self.input.is_some() {
             if self.handle_input_key(event) {
                 self.save()?;
+            }
+            return Ok(true);
+        }
+        if self.view {
+            // Any key but `a` closes the box. Also close it when a reload took the item away.
+            self.view = false;
+            if key == KeyCode::Char('a') && self.visible(self.col).get(self.row).is_some() {
+                self.view = true;
+                self.input = Some(Input { text: Vec::new(), cursor: 0, mode: Mode::Note });
             }
             return Ok(true);
         }
@@ -335,7 +421,11 @@ impl App {
                 changed = false;
             }
             KeyCode::Char('a') => {
-                self.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
+                self.input = Some(Input { text: Vec::new(), cursor: 0, mode: Mode::Add });
+                changed = false;
+            }
+            KeyCode::Enter if has_item => {
+                self.view = true;
                 changed = false;
             }
             KeyCode::Char('/') => {
@@ -347,8 +437,8 @@ impl App {
                 changed = false;
             }
             KeyCode::Char('e') if has_item => {
-                let text: Vec<char> = self.board.items[self.col][sel].chars().collect();
-                self.input = Some(Input { cursor: text.len(), text, editing: true });
+                let text: Vec<char> = self.board.items[self.col][sel].text.chars().collect();
+                self.input = Some(Input { cursor: text.len(), text, mode: Mode::Edit });
                 changed = false;
             }
             KeyCode::Char('d') if pending_delete && has_item => drop(self.board.items[self.col].remove(sel)),
@@ -405,7 +495,11 @@ impl App {
         }))
         .split(board_area);
         if let Some(input) = &self.input {
-            let prompt = if input.editing { "edit: " } else { "add: " };
+            let prompt = match input.mode {
+                Mode::Add => "add: ",
+                Mode::Edit => "edit: ",
+                Mode::Note => "note: ",
+            };
             let text: String = input.text.iter().collect();
             frame.render_widget(Paragraph::new(format!("{prompt}{text}")), input_area);
             frame.set_cursor_position((input_area.x + (prompt.len() + input.cursor) as u16, input_area.y));
@@ -423,7 +517,7 @@ impl App {
                 block = block.border_style(Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD));
             }
             let width = areas[col].width.saturating_sub(2) as usize;
-            let list = List::new(self.visible(col).into_iter().map(|i| wrap(&self.board.items[col][i], width)))
+            let list = List::new(self.visible(col).into_iter().map(|i| wrap(&self.board.items[col][i].text, width)))
                 .block(block)
                 .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
             let mut state = ListState::default();
@@ -433,10 +527,32 @@ impl App {
             frame.render_stateful_widget(list, areas[col], &mut state);
         }
         if self.help {
-            let [area] = Layout::horizontal([Constraint::Length(32)]).flex(Flex::Center).areas(board_area);
-            let [area] = Layout::vertical([Constraint::Length(16)]).flex(Flex::Center).areas(area);
+            let [area] = Layout::horizontal([Constraint::Length(33)]).flex(Flex::Center).areas(board_area);
+            let [area] = Layout::vertical([Constraint::Length(17)]).flex(Flex::Center).areas(area);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(HELP).block(Block::bordered().title("Keys")), area);
+        }
+        if let Some(&sel) = self.visible(self.col).get(self.row).filter(|_| self.view) {
+            let item = &self.board.items[self.col][sel];
+            let [area] = Layout::horizontal([Constraint::Percentage(60)]).flex(Flex::Center).areas(board_area);
+            let [area] = Layout::vertical([Constraint::Percentage(60)]).flex(Flex::Center).areas(area);
+            let width = area.width.saturating_sub(2) as usize;
+            let mut text = format!(
+                "{}\n\ncolumn: {}\ncreated: {}",
+                wrap(&item.text, width),
+                COLUMNS[self.col],
+                item.created.as_deref().unwrap_or("unknown")
+            );
+            if !item.notes.is_empty() {
+                // Wrapped by hand, so the line count is exact: drop the oldest lines so the header and the newest note fit.
+                let thread = item.notes.iter().map(|n| wrap(n, width)).collect::<Vec<_>>().join("\n");
+                let lines: Vec<&str> = thread.lines().collect();
+                let room = (area.height.saturating_sub(2) as usize).saturating_sub(text.lines().count() + 2);
+                text = format!("{text}\n\nthread:\n{}", lines[lines.len().saturating_sub(room)..].join("\n"));
+            }
+            let block = Block::bordered().title("Item").title_bottom("a add note, any key closes");
+            frame.render_widget(Clear, area);
+            frame.render_widget(Paragraph::new(text).block(block), area);
         }
     }
 }
@@ -445,7 +561,7 @@ fn main() -> std::io::Result<()> {
     let path = find_todo();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let seen = mtime(&path);
-    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0 };
+    let mut app = App { board: Board::parse(&text), col: 0, row: 0, path, input: None, seen, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0, view: false };
     let mut terminal = ratatui::init();
     loop {
         terminal.draw(|frame| app.draw(frame))?;
@@ -464,7 +580,7 @@ mod tests {
     use super::*;
 
     fn test_app(text: &str, path: PathBuf) -> App {
-        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0 }
+        App { board: Board::parse(text), col: 0, row: 0, path, input: None, seen: None, help: false, pending_delete: None, pending_g: false, filter: Vec::new(), filter_cursor: 0, filter_open: false, zoom: 0, view: false }
     }
 
     #[test]
@@ -492,7 +608,7 @@ mod tests {
         let none = KeyModifiers::NONE;
         let ctrl = KeyModifiers::CONTROL;
         let mut app = test_app("", PathBuf::new());
-        app.input = Some(Input { text: Vec::new(), cursor: 0, editing: false });
+        app.input = Some(Input { text: Vec::new(), cursor: 0, mode: Mode::Add });
         let text =|app: &App| app.input.as_ref().unwrap().text.iter().collect::<String>();
         for c in "buy milk now".chars() {
             app.handle_input_key(key(KeyCode::Char(c), none));
@@ -591,6 +707,10 @@ mod tests {
         app.handle_key(key('d')).unwrap();
         app.handle_key(key('d')).unwrap();
         assert_eq!(app.board.items[0], vec!["milk", "Bread"]);
+        app.handle_key(key('e')).unwrap(); // the cursor is on Bread, the only shown item
+        app.handle_key(key('x')).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.board.items[0], vec!["milk", "Breadx"], "edit changes the shown item, not row 0");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert_eq!(app.visible(0), vec![0, 1]);
     }
@@ -659,6 +779,68 @@ mod tests {
         assert_eq!(app.zoom, 0, "+ wraps around to all equal");
         app.handle_key(key('_')).unwrap();
         assert_eq!(app.zoom, 2, "_ steps back");
+    }
+
+    #[test]
+    fn civil_date_handles_epoch_leap_day_and_today() {
+        assert_eq!(civil_date(0), "1970-01-01");
+        assert_eq!(civil_date(11_016), "2000-02-29");
+        assert_eq!(civil_date(20_805), "2026-12-18");
+    }
+
+    #[test]
+    fn indented_lines_are_the_items_date_and_thread() {
+        let text = "## Inbox\n\n- [ ] call\n  created: 2026-12-18\n  asked for a quote\n  - [ ] sub\n- [ ] old\n\n## Doing\n\n\n## Waiting\n\n\n## Done\n\n\n";
+        let board = Board::parse(text);
+        assert_eq!(board.items[0][0].created.as_deref(), Some("2026-12-18"));
+        assert_eq!(board.items[0][0].notes, vec!["asked for a quote", "- [ ] sub"]);
+        assert_eq!(board.items[0][1].created, None);
+        assert_eq!(board.to_markdown(), text);
+        let board = Board::parse("  stray\n## Doing\n  stray\n- [ ] a\n## Waiting\n  stray\n");
+        assert!(board.items[1][0].notes.is_empty(), "indented lines after a heading are dropped");
+        let nested = "## Inbox\n\n- [ ] a\n  - [ ] sub\n    - [ ] deep\n\n## Doing\n\n\n## Waiting\n\n\n## Done\n\n\n";
+        assert_eq!(Board::parse(nested).to_markdown(), nested, "nested sub-items keep their indent");
+        let tabs = Board::parse("- [ ] a\n\t- [ ] sub\n\t\t- [ ] deep\n");
+        assert_eq!(tabs.items[0][0].notes, vec!["- [ ] sub", "\t- [ ] deep"], "tab indents keep their nesting");
+        let board = Board::parse("- [ ] a\n  note\n  created: later\n");
+        assert_eq!(board.items[0][0].created, None, "created: counts only as the first indented line");
+        assert_eq!(board.items[0][0].notes, vec!["note", "created: later"]);
+    }
+
+    #[test]
+    fn enter_opens_the_item_and_a_adds_a_note() {
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let path = env::temp_dir().join("tuido_view_test.md");
+        let _ = std::fs::remove_file(&path);
+        let mut app = test_app("## Inbox\n\n- [ ] call\n", path.clone());
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(app.view);
+        app.handle_key(key(KeyCode::Char('a'))).unwrap();
+        for c in "quote sent".chars() {
+            app.handle_key(key(KeyCode::Char(c))).unwrap();
+        }
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(app.view && app.input.is_none(), "the box stays open after the note");
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("created: unknown") && screen.contains("\u{2022} quote sent"));
+        assert_eq!(app.board.items[0][0].notes, vec!["quote sent"]);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("- [ ] call\n  quote sent\n"));
+        app.board.items[0][0].notes.extend((1..=20).map(|i| format!("note {i}")));
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("note 20"), "a long thread shows the newest note");
+        assert!(screen.contains("created: unknown"), "and keeps the item's details on screen");
+        app.handle_key(key(KeyCode::Char('j'))).unwrap();
+        assert!(!app.view, "any other key closes the box");
+        assert_eq!(app.row, 0, "the closing key does nothing else");
+        app.handle_key(key(KeyCode::Char('a'))).unwrap();
+        for c in "new".chars() {
+            app.handle_key(key(KeyCode::Char(c))).unwrap();
+        }
+        app.handle_key(key(KeyCode::Enter)).unwrap();
+        assert_eq!(app.board.items[0][1].created, Some(today()), "added items get a date");
     }
 
     #[test]
