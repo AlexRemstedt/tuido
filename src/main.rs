@@ -133,7 +133,8 @@ impl Board {
                     Some(date) if item.created.is_none() && item.notes.is_empty() => {
                         item.created = Some(date.to_string())
                     }
-                    _ => item.notes.push(line.trim().to_string()),
+                    // Strip one indent level only, so deeper nesting under the item round-trips.
+                    _ => item.notes.push(line.trim_end().strip_prefix("  ").unwrap_or(line.trim()).to_string()),
                 }
             }
         }
@@ -753,6 +754,8 @@ mod tests {
         assert_eq!(board.to_markdown(), text);
         let board = Board::parse("  stray\n## Doing\n  stray\n- [ ] a\n## Waiting\n  stray\n");
         assert!(board.items[1][0].notes.is_empty(), "indented lines after a heading are dropped");
+        let nested = "## Inbox\n\n- [ ] a\n  - [ ] sub\n    - [ ] deep\n\n## Doing\n\n\n## Waiting\n\n\n## Done\n\n\n";
+        assert_eq!(Board::parse(nested).to_markdown(), nested, "nested sub-items keep their indent");
         let board = Board::parse("- [ ] a\n  note\n  created: later\n");
         assert_eq!(board.items[0][0].created, None, "created: counts only as the first indented line");
         assert_eq!(board.items[0][0].notes, vec!["note", "created: later"]);
