@@ -533,22 +533,21 @@ impl App {
             let [area] = Layout::vertical([Constraint::Percentage(60)]).flex(Flex::Center).areas(area);
             let width = area.width.saturating_sub(2) as usize;
             let mut text = format!(
-                "{}\n\ncolumn: {}\ncreated: {}\n",
+                "{}\n\ncolumn: {}\ncreated: {}",
                 wrap(&item.text, width),
                 COLUMNS[self.col],
                 item.created.as_deref().unwrap_or("unknown")
             );
             if !item.notes.is_empty() {
-                text.push_str("\nthread:\n");
+                // Wrapped by hand, so the line count is exact: drop the oldest lines so the header and the newest note fit.
+                let thread = item.notes.iter().map(|n| wrap(n, width)).collect::<Vec<_>>().join("\n");
+                let lines: Vec<&str> = thread.lines().collect();
+                let room = (area.height.saturating_sub(2) as usize).saturating_sub(text.lines().count() + 2);
+                text = format!("{text}\n\nthread:\n{}", lines[lines.len().saturating_sub(room)..].join("\n"));
             }
-            for note in &item.notes {
-                text.push_str(&format!("{}\n", wrap(note, width)));
-            }
-            // Wrapped by hand, so the line count is exact: scroll until the newest note shows.
-            let skip = (text.lines().count() as u16).saturating_sub(area.height.saturating_sub(2));
             let block = Block::bordered().title("Item").title_bottom("a add note, any key closes");
             frame.render_widget(Clear, area);
-            frame.render_widget(Paragraph::new(text).scroll((skip, 0)).block(block), area);
+            frame.render_widget(Paragraph::new(text).block(block), area);
         }
     }
 }
@@ -822,7 +821,8 @@ mod tests {
         app.board.items[0][0].notes.extend((1..=20).map(|i| format!("note {i}")));
         terminal.draw(|f| app.draw(f)).unwrap();
         let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(screen.contains("note 20"), "a long thread scrolls to the newest note");
+        assert!(screen.contains("note 20"), "a long thread shows the newest note");
+        assert!(screen.contains("created: unknown"), "and keeps the item's details on screen");
         app.handle_key(key(KeyCode::Char('j'))).unwrap();
         assert!(!app.view, "any other key closes the box");
         assert_eq!(app.row, 0, "the closing key does nothing else");
